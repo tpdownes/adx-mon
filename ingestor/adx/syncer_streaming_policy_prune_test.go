@@ -23,11 +23,7 @@ func TestReconcilePrunesStreamingPoliciesForDroppedTables(t *testing.T) {
 	defer func(d time.Duration) { reconcileInterval = d }(reconcileInterval)
 	reconcileInterval = 10 * time.Millisecond
 
-	// The fake reports a surviving table, "Kept", while the cached policies
-	// below ("Cpu", "my_logs") are absent from the live table list.  A non-empty
-	// list is required: reconcileTables skips cleanup entirely when the database
-	// has zero tables.  showTablesMgmt answers ".show tables" with this list and
-	// ignores every other management command.
+	// The fake reports a surviving table while the cached tables are absent.
 	mgmt := &showTablesMgmt{tables: []string{"Kept"}}
 	s := NewSyncer(mgmt, "DB", schema.DefaultMetricsMapping, PromMetrics)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -69,6 +65,8 @@ func TestReconcilePrunesStreamingPoliciesWhenAllTablesDropped(t *testing.T) {
 	reconcileInterval = 10 * time.Millisecond
 	s := NewSyncer(&showTablesMgmt{}, "DB", schema.DefaultMetricsMapping, PromMetrics)
 	s.setStreamingPolicy("gone", streamingPolicyState{enabled: true})
+	s.tables["gone"] = struct{}{}
+	s.schemas = map[string]map[string]string{"unused": {"Timestamp": "datetime"}}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.wg.Add(1)
 	go s.reconcileTables(ctx)
@@ -78,4 +76,9 @@ func TestReconcilePrunesStreamingPoliciesWhenAllTablesDropped(t *testing.T) {
 		defer s.streamingMu.Unlock()
 		return len(s.streamingPolicies) == 0
 	}, 3*time.Second, time.Millisecond)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	require.Empty(t, s.tables)
+	require.Empty(t, s.schemas)
+
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/Azure/adx-mon/schema"
 	"github.com/Azure/azure-kusto-go/azkustodata"
 	kustoerrors "github.com/Azure/azure-kusto-go/azkustodata/errors"
+	"github.com/Azure/azure-kusto-go/azkustodata/kql"
 	azkustoingest "github.com/Azure/azure-kusto-go/azkustoingest"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -123,6 +124,8 @@ func TestClassifyStreamingError_Kustainer(t *testing.T) {
 	client, err := azkustodata.New(azkustodata.NewConnectionStringBuilder(k.ConnectionUrl()))
 	require.NoError(t, err)
 	defer client.Close()
+	_, err = client.Mgmt(ctx, "NetDefaultDB", kql.New(".create table CpuUsage (").AddUnsafe(cslSchema(schema.DefaultMetricsMapping)).AddLiteral(")"))
+	require.NoError(t, err)
 	s := NewSyncer(client, "NetDefaultDB", schema.DefaultMetricsMapping, PromMetrics)
 	require.NoError(t, s.EnsureTable(ctx, "CpuUsage", schema.DefaultMetricsMapping))
 

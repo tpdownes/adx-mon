@@ -74,6 +74,111 @@ sized to be between 100MB and 1GB (uncompressed) to align with Kusto ingestion b
 
 ## Traces
 
+## ADX table provisioning and recovery
+
+By default, the ingestor automatically creates missing tables and adds columns
+to existing tables. Enable `--guard-dropped-tables` with
+`--enforce-table-limits` to check the ADX journal before creating a missing
+table. The ingestor rejects startup if the guard is enabled without table
+limit enforcement.
+A visible drop entry blocks automatic creation and keeps uploads pending.
+A failed journal lookup blocks creation until a retry succeeds. Schema
+changes on existing tables require Table Admin permissions.
+
+ADX journal results depend on the caller's permissions. Administrators should
+verify that the ingestor identity can see drops performed by other identities.
+An empty result from a partially visible journal can let the ingestor recreate
+a dropped table. The journal check and creation are separate ADX commands.
+A table created and dropped by another actor between those commands can also
+be recreated. This guard applies to ingestor uploads. Operator-managed
+provisioning and commands submitted directly to ADX can still create tables.
+
+### Alert on blocked table creation
+
+Alert on ingestor upload error logs that contain both `creation blocked`
+and `latest drop followed database version`. Group the alert by database
+and table to deduplicate upload retries. Include the pre-drop database
+version from the log so the operator can run the recovery command below.
+
+Alert separately on `creation blocked` errors containing
+`checking drop history`. These indicate that the journal check failed.
+The generic upload-failure metric includes other failures and cannot
+identify a skipped create by itself. Use `adxmon_table_backlog_bytes`
+and `adxmon_table_backlog_throttled_seconds` to monitor the impact.
+
+### Keep other tables flowing during recovery
+
+Set `--enforce-table-limits` on the ingestor to apply backpressure to a
+blocked destination when its WAL backlog reaches its byte or segment quota.
+The sender backs off that destination while uploads to other tables continue,
+as long as the ingestor has global WAL capacity. A table hitting its own
+quota leaves `/readyz` healthy.
+
+Without the flag, table quotas are observe-only. The default quotas per table
+are 10% of each global limit. Size both quotas to leave room for healthy
+traffic even if several tables are blocked. If the combined backlog reaches
+the global byte or segment limit, `/readyz` returns `503` even with the flag
+enabled. Collector-side enforcement can also bound the upstream backlog.
+See [table isolation configuration and shedding behavior](table-isolation.md).
+
+### Recover a dropped table
+
+If a table was dropped accidentally, check the upload error for the pre-drop
+database version. An administrator can also look it up in ADX. This example
+looks for the most recent drop of the `Traces` table in the `Logs` database.
+
+```kusto
+.show database Logs journal
+| where Event == "DROP-TABLE" and EntityName == "Traces"
+| top 1 by EventTimestamp desc
+| project OriginalEntityVersion
+```
+
+Run the recovery command in the affected database, substituting the version
+returned by the journal. Restoring the original name lets the ingestor resume
+uploads on retry.
+
+```kusto
+.undo drop table Traces version="v24.3"
+```
+
+If a replacement already exists, leave it in place and restore the original
+under a fresh name with `.undo drop table Traces as TracesRecovered version="v24.3"`.
+Dropping the replacement can make the original drop ineligible for undo.
+Review the recovery result for any unrecovered extents. See the
+[ADX recovery procedure](https://learn.microsoft.com/en-us/kusto/management/undo-drop-table-command?view=azure-data-explorer).
+
+### Deliberately recreate a dropped table
+
+If you accept starting over with an empty table, run an explicit
+`.create table` management command in the affected database. Use the
+original table name and the schema expected by incoming data. For example,
+recreate a table that uses the default metrics schema with:
+
+```kusto
+.create table Cpu (Timestamp:datetime, SeriesId:long, Labels:dynamic, Value:real)
+```
+
+The explicit create bypasses the ingestor's guard, and pending uploads can
+resume on retry. Use a one-time command for an incident override. A standing
+[ManagementCommand](crds.md#managementcommand) can recreate the table again
+during reconciliation after a future drop.
+
+The original drop may still be recoverable under a different name. If you
+later drop the replacement, ADX supports undoing only the most recent drop
+under that name. Use in-place purge when the goal is permanent deletion of
+rows from a live table.
+
+### Permanently delete rows
+
+For intentional permanent deletion, use
+[ADX purge](https://learn.microsoft.com/en-us/kusto/concepts/data-purge?view=azure-data-explorer)
+against the live table. Purge leaves the table in place, so it does not trigger
+the guard. If the table needs to stay empty, pause its ingestion and account for
+pending uploads before purging. Complete any pending dropped-table recoveries
+in the same database first, because purge can block recovery to older database
+versions.
+
 ## Realtime ingestion
 
 Queued ingestion is optimized for throughput and cost, so data typically takes minutes to become queryable.

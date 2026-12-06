@@ -81,6 +81,7 @@ func newApp() *cli.App {
 			&cli.BoolFlag{Name: "disable-table-limits", Usage: "Disable default table quotas; explicit overrides still apply"},
 			&cli.Int64Flag{Name: "memory-limit", Usage: "Go memory limit in bytes, a soft limit at which the garbage collector runs more often.  0 uses GOMEMLIMIT if set, otherwise 90% of the container's memory limit if it has one"},
 			&cli.Int64Flag{Name: "max-intake-memory", Usage: "Maximum bytes buffered across concurrent transfer requests. 0 disables the ceiling", Value: 1024 * 1024 * 1024},
+			&cli.BoolFlag{Name: "guard-dropped-tables", Usage: "Block automatic creation of ADX tables with a visible drop in the journal. Requires --enforce-table-limits"},
 			&cli.BoolFlag{Name: "enforce-table-limits", Usage: "Reject writes that exceed a table budget. When unset, budgets are only measured and reported"},
 			&cli.GenericFlag{Name: "table-limit", Value: &tableLimitValues{}, Usage: "Repeatable normalized table override as JSON: {\"database\":\"Logs\",\"table\":\"App\",\"max-bytes\":1073741824,\"max-segments\":1000}"},
 			&cli.DurationFlag{Name: "max-transfer-age", Usage: "Maximum segment age of a segment before direct kusto upload", Value: 90 * time.Second},
@@ -114,6 +115,11 @@ func newApp() *cli.App {
 }
 
 func realMain(ctx *cli.Context) error {
+	guardDroppedTables := ctx.Bool("guard-dropped-tables")
+	if guardDroppedTables && !ctx.Bool("enforce-table-limits") {
+		return fmt.Errorf("--guard-dropped-tables requires --enforce-table-limits")
+	}
+
 	logger.Infof("%s version:%s", os.Args[0], version.String())
 	if err := kustoutil.AddTrustedHosts(ctx.StringSlice("kusto-trusted-hosts")); err != nil {
 		return err
@@ -178,6 +184,7 @@ func realMain(ctx *cli.Context) error {
 	transferLinger := ctx.Duration("transfer-linger")
 	uploadLinger := ctx.Duration("upload-linger")
 	uploadSchedule := adx.UploaderOpts{
+		GuardDroppedTables: guardDroppedTables,
 		ConcurrentUploads:  concurrentUploads,
 		MaxUploadsPerTable: ctx.Int("max-uploads-per-table"),
 		MaxMergeSegments:   ctx.Int("max-upload-merge-segments"),
@@ -604,6 +611,7 @@ func newUploaders(endpoints []string, storageDir string, schedule adx.UploaderOp
 			QueuedReservedWorkersPercent: realtimeCfg.QueuedReservedWorkersPercent,
 			Realtime:                     realtimeCfg.uploadOpts(database, addr, streamingSlots),
 
+			GuardDroppedTables: schedule.GuardDroppedTables,
 			MaxUploadsPerTable: schedule.MaxUploadsPerTable,
 			MaxMergeSegments:   schedule.MaxMergeSegments,
 			MaxMergeSize:       schedule.MaxMergeSize,

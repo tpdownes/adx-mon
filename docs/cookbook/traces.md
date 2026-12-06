@@ -10,7 +10,10 @@ The exported logs are configured with the attributes `kusto.database = Logs` and
 
 ### Database Setup
 
-Ensure you have a `Logs` database created in your ADX cluster with a `Traces` table. The table will be created automatically by the ingestor if it doesn't exist, based on the schema of the incoming log data.
+Create a `Logs` database in your ADX cluster. The ingestor can create the
+`Traces` table from the incoming log schema. With `--guard-dropped-tables` enabled,
+the ingestor checks for a visible drop in the ADX journal before creating the
+table. If a drop blocks creation, follow the [ingestor recovery guide](../ingestor.md#adx-table-provisioning-and-recovery).
 
 ## Collection and Sending
 

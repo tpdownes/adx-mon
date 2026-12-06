@@ -104,6 +104,8 @@ type uploader struct {
 }
 
 type UploaderOpts struct {
+	GuardDroppedTables bool
+
 	StorageDir        string
 	Database          string
 	ConcurrentUploads int
@@ -153,6 +155,7 @@ func (o UploaderOpts) queueOpts() cluster.FairQueueOpts {
 
 func NewUploader(kustoCli *azkustodata.Client, opts UploaderOpts) *uploader {
 	syncer := NewSyncer(kustoCli, opts.Database, opts.DefaultMapping, opts.SampleType)
+	syncer.guardDroppedTables = opts.GuardDroppedTables
 
 	u := &uploader{
 		KustoCli:      kustoCli,

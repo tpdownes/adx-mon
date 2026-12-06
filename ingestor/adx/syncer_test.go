@@ -278,6 +278,8 @@ func TestSyncer_EnsureStreamingPolicyKustainer(t *testing.T) {
 	require.NoError(t, err)
 	defer client.Close()
 
+	_, err = client.Mgmt(ctx, "NetDefaultDB", kql.New(".create table CpuUsage (").AddUnsafe(cslSchema(schema.DefaultMetricsMapping)).AddLiteral(")"))
+	require.NoError(t, err)
 	s := NewSyncer(client, "NetDefaultDB", schema.DefaultMetricsMapping, PromMetrics)
 	require.NoError(t, s.EnsureTable(ctx, "CpuUsage", schema.DefaultMetricsMapping))
 	require.NoError(t, s.EnsureStreamingPolicy(ctx, "CpuUsage"))

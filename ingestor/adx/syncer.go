@@ -35,7 +35,8 @@ type mgmt interface {
 type Syncer struct {
 	KustoCli mgmt
 
-	database string
+	database           string
+	guardDroppedTables bool
 
 	mu       sync.RWMutex
 	mappings map[string]schema.SchemaMapping
@@ -93,7 +94,7 @@ func (s *Syncer) Open(ctx context.Context) error {
 	}
 
 	if err := s.loadTableSchemas(ctx); err != nil {
-		logger.Warnf("Failed to load table schemas for %s, tables are created on their first upload: %s", s.database, err)
+		logger.Warnf("Failed to load table schemas for %s, table schemas will be checked on upload: %s", s.database, err)
 	}
 
 	if err := s.ensureFunctions(ctx); err != nil {
@@ -206,12 +207,12 @@ func (s *Syncer) hasColumns(table string, mapping schema.SchemaMapping) bool {
 	return true
 }
 
-// EnsureDefaultTable creates a table with the default schema mapping if it does not exist.
+// EnsureDefaultTable ensures the table has the default schema.
 func (s *Syncer) EnsureDefaultTable(ctx context.Context, table string) error {
 	return s.EnsureTable(ctx, table, s.defaultMapping)
 }
 
-// EnsureTable creates a table with the specified schema mapping if it does not exist.
+// EnsureTable adds missing columns or creates a table with no visible drop history.
 func (s *Syncer) EnsureTable(ctx context.Context, table string, mapping schema.SchemaMapping) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -236,7 +237,7 @@ func (s *Syncer) EnsureTable(ctx context.Context, table string, mapping schema.S
 	}
 
 	if s.hasColumns(table, mapping) {
-		// The loaded schema is used once, so a table dropped later is created again like any other uncached table.
+		// Consume the startup snapshot so reconciliation can invalidate the cached table.
 		s.mu.Lock()
 		s.tables[table] = struct{}{}
 		delete(s.schemas, table)
@@ -244,37 +245,24 @@ func (s *Syncer) EnsureTable(ctx context.Context, table string, mapping schema.S
 		return nil
 	}
 
-	var columns []columnDef
-
-	for _, v := range mapping {
-		columns = append(columns, columnDef{
-			name: v.Column,
-			typ:  v.DataType,
-		})
-	}
-
-	var sb strings.Builder
-	sb.WriteString(".create-merge table ")
-	fmt.Fprintf(&sb, "['%s'] ", table)
-
-	sb.WriteString("(")
+	var definition strings.Builder
+	fmt.Fprintf(&definition, "['%s'] (", table)
 	for i, c := range mapping {
-		fmt.Fprintf(&sb, "['%s']:%s", c.Column, c.DataType)
-		if i < len(mapping)-1 {
-			sb.WriteString(", ")
+		if i > 0 {
+			definition.WriteString(", ")
 		}
+		fmt.Fprintf(&definition, "['%s']:%s", c.Column, c.DataType)
 	}
-	sb.WriteString(")")
+	definition.WriteString(")")
 
-	if logger.IsDebug() {
-		logger.Debugf("Creating table %s %s", table, sb.String())
+	var err error
+	if s.guardDroppedTables {
+		err = s.syncGuardedTable(ctx, table, definition.String())
+	} else {
+		err = s.createTable(ctx, definition.String())
 	}
-
-	showStmt := kql.New("").AddUnsafe(sb.String())
-
-	_, err := s.KustoCli.Mgmt(ctx, s.database, showStmt)
 	if err != nil {
-		return err
+		return fmt.Errorf("syncing table %s.%s: %w", s.database, table, err)
 	}
 
 	s.mu.Lock()
@@ -282,6 +270,77 @@ func (s *Syncer) EnsureTable(ctx context.Context, table string, mapping schema.S
 	s.mu.Unlock()
 
 	return nil
+}
+
+func (s *Syncer) createTable(ctx context.Context, definition string) error {
+	_, err := s.KustoCli.Mgmt(ctx, s.database, kql.New(".create-merge table ").AddUnsafe(definition))
+	return err
+}
+
+func (s *Syncer) syncGuardedTable(ctx context.Context, table, definition string) error {
+	// A schema update for an existing table must never create a replacement.
+	stmt := kql.New(".alter-merge table ").AddUnsafe(definition)
+	if _, err := s.KustoCli.Mgmt(ctx, s.database, stmt); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		exists, checkErr := s.tableExists(ctx, table)
+		if checkErr != nil {
+			return fmt.Errorf("updating table %s.%s: %w; checking table existence: %w", s.database, table, err, checkErr)
+		}
+		if exists {
+			return fmt.Errorf("updating table %s.%s: %w", s.database, table, err)
+		}
+
+		dropped, version, err := s.latestDrop(ctx, table)
+		if err != nil {
+			return fmt.Errorf("creation blocked for %s.%s: checking drop history: %w", s.database, table, err)
+		}
+		if dropped {
+			return fmt.Errorf("creation blocked for %s.%s: latest drop followed database version %s; recover or explicitly provision the table", s.database, table, version)
+		}
+
+		return s.createTable(ctx, definition)
+	}
+	return nil
+}
+
+func (s *Syncer) tableExists(ctx context.Context, table string) (bool, error) {
+	stmt := kql.New(".show tables | where TableName == ").AddString(table).AddLiteral(" | project TableName")
+	ds, err := s.KustoCli.Mgmt(ctx, s.database, stmt)
+	if err != nil {
+		return false, err
+	}
+	result, ok := primaryResultTable(ds)
+	if !ok {
+		return false, fmt.Errorf("missing primary result table")
+	}
+	return len(result.Rows()) > 0, nil
+}
+
+// latestDrop reports whether the journal contains a drop visible to the ingestor identity.
+func (s *Syncer) latestDrop(ctx context.Context, table string) (bool, string, error) {
+	stmt := kql.New(".show journal | where Event == 'DROP-TABLE' and Database == ").
+		AddString(s.database).
+		AddLiteral(" and EntityName == ").AddString(table).
+		AddLiteral(" | top 1 by EventTimestamp desc | project OriginalEntityVersion")
+	ds, err := s.KustoCli.Mgmt(ctx, s.database, stmt)
+	if err != nil {
+		return false, "", err
+	}
+	result, ok := primaryResultTable(ds)
+	if !ok {
+		return false, "", fmt.Errorf("missing primary result table")
+	}
+	rows := result.Rows()
+	if len(rows) == 0 {
+		return false, "", nil
+	}
+	version, err := rows[0].StringByName("OriginalEntityVersion")
+	if err != nil {
+		return false, "", err
+	}
+	return true, version, nil
 }
 
 // streamingPolicyRetryInterval is how long a failure to enable a table's streaming ingestion policy is cached before
@@ -557,16 +616,6 @@ func (s *Syncer) reconcileTables(ctx context.Context) {
 					return fmt.Errorf("error loading table details: %s", err)
 				}
 
-				if len(tables) == 0 {
-					// An empty successful listing means every cached policy is stale.
-					// A failed listing returns above and must not clear the cache.
-					s.streamingMu.Lock()
-					clear(s.streamingPolicies)
-					s.streamingMu.Unlock()
-					logger.Warnf("No tables found in database %s. Skipping ingestion mapping cleanup.", s.database)
-					return nil
-				}
-
 				tableExists := make(map[string]struct{})
 				// Mapping names are prefixed with the normalized table name, which differs from names such as my_logs.
 				mappingTableExists := make(map[string]struct{})
@@ -600,9 +649,7 @@ func (s *Syncer) reconcileTables(ctx context.Context) {
 				}
 
 				// streamingPolicies is keyed by bare table name, so it prunes
-				// against tableExists directly.  It is guarded by streamingMu,
-				// not s.mu, so it is pruned under its own lock after s.mu is
-				// released by the deferred unlock.
+				// against tableExists directly and is guarded by streamingMu.
 				s.streamingMu.Lock()
 				for tbl := range s.streamingPolicies {
 					if _, ok := tableExists[tbl]; !ok {
