@@ -115,6 +115,7 @@ metadata:
 spec:
   serviceName: "adx-mon"
   replicas: 1
+  minReadySeconds: 180
   updateStrategy:
     type: RollingUpdate
   selector:
