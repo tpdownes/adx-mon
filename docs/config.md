@@ -13,6 +13,8 @@ The trailing dot in the default ingestor hostname makes it an absolute DNS name,
 
 This is the top level configuration for the collector. The only required fields are `Endpoint` and `StorageDir`.
 
+To opt into WAL transfer connection pool rotation, add `transfer-connection-turnover-seconds = 120`. Each endpoint draws a lifetime between 50% and 150% of the target for each pool, including the first. The first request after expiry uses a fresh pool. Uploads already assigned to the old pool can finish, so connections can briefly overlap across pools. Zero or omission disables rotation. Use `adxmon_collector_transfer_pool_rotations_total` and `adxmon_collector_transfer_connections_total{reused}` to observe the experiment.
+
 ```toml
 # Ingestor URL to send collected telemetry.
 endpoint = 'https://ingestor.adx-mon.svc.cluster.local.'

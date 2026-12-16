@@ -105,6 +105,7 @@ func (o *ServiceOpts) replicatorOpts(partitioner cluster.MetricPartitioner, heal
 		SegmentRemover:               remover,
 		InsecureSkipVerify:           o.InsecureSkipVerify,
 		MaxTransferConcurrency:       o.MaxTransferConcurrency,
+		TransferConnectionTurnover:   o.TransferConnectionTurnover,
 		DisableGzip:                  o.DisableGzip,
 		QueuedReservedWorkersPercent: o.QueuedReservedWorkersPercent,
 		TransferLatency:              metrics.CollectorTransferLatency,
@@ -188,6 +189,9 @@ type ServiceOpts struct {
 
 	// MaxTransferConcurrency is the maximum number of concurrent transfers to the ingestor.
 	MaxTransferConcurrency int
+
+	// TransferConnectionTurnover is the target age for rotating WAL connection pools. Zero disables it.
+	TransferConnectionTurnover time.Duration
 
 	// MaxBatchSegments is the maximum number of segments to include when transferring segments in a batch.  The segments
 	// are merged into a new segment.  A higher number takes longer to combine on the sending size and increases the

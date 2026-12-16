@@ -335,6 +335,20 @@ var (
 
 	CollectorTransferLatency = newTransferLatency("collector")
 
+	CollectorTransferPoolRotations = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: Namespace,
+		Subsystem: "collector",
+		Name:      "transfer_pool_rotations_total",
+		Help:      "Number of WAL transfer connection pools retired by age.",
+	})
+
+	CollectorTransferConnections = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: Namespace,
+		Subsystem: "collector",
+		Name:      "transfer_connections_total",
+		Help:      "Number of connection acquisitions by WAL requests with pool rotation enabled.",
+	}, []string{"reused"})
+
 	CollectorScrapeDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: Namespace,
 		Subsystem: "collector",

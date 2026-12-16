@@ -46,6 +46,9 @@ type ReplicatorOpts struct {
 	// Default is 5.
 	MaxTransferConcurrency int
 
+	// TransferConnectionTurnover is the target age for rotating WAL connection pools. Zero disables it.
+	TransferConnectionTurnover time.Duration
+
 	// DisableGzip controls whether the client uses gzip compression for transfer requests.
 	DisableGzip bool
 
@@ -133,6 +136,8 @@ func NewReplicator(opts ReplicatorOpts) (Replicator, error) {
 		DisableKeepAlives:     false,
 		DisableGzip:           opts.DisableGzip,
 		PeerTransfer:          opts.PeerTransfer,
+
+		TransferConnectionTurnover: opts.TransferConnectionTurnover,
 	})
 	if err != nil {
 		return nil, err
