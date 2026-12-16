@@ -107,6 +107,8 @@ type Config struct {
 	TransferBatchSize            int64            `toml:"transfer-batch-size,omitempty" comment:"Size in bytes at which the segments of a table are sent to the ingestor in one transfer. Keep it below the ingestor's max-transfer-size. (default 4194304)"`
 	MaxTransferSize              int64            `toml:"max-transfer-size,omitempty" comment:"Maximum size in bytes of one transfer made by merging the batches of a table that wait to be sent. (default 104857600)"`
 
+	TransferConnectionTurnoverSeconds int64 `toml:"transfer-connection-turnover-seconds,omitempty" comment:"Target age in seconds for WAL transfer connection pool rotation, jittered from 50% to 150%. Zero disables rotation."`
+
 	StorageDir  string `toml:"storage-dir,omitempty" comment:"Storage directory for the WAL and log cursors."`
 	EnablePprof bool   `toml:"enable-pprof,omitempty" comment:"Enable pprof endpoints."`
 
@@ -653,6 +655,9 @@ type LogTransform struct {
 }
 
 func (c *Config) Validate() error {
+	if c.TransferConnectionTurnoverSeconds < 0 || c.TransferConnectionTurnoverSeconds > int64((1<<63-1)/time.Second) {
+		return errors.New("transfer-connection-turnover-seconds must be a non-negative duration representable in seconds")
+	}
 	disk := c.MaxDiskUsage
 	if disk <= 0 {
 		disk = 10 * 1024 * 1024 * 1024

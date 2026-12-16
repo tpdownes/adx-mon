@@ -382,6 +382,8 @@ func realMain(ctx *cli.Context) error {
 		Region:                 cfg.Region,
 		StorageDir:             cfg.StorageDir,
 
+		TransferConnectionTurnover: time.Duration(cfg.TransferConnectionTurnoverSeconds) * time.Second,
+
 		Realtime:                     realtime,
 		QueuedReservedWorkersPercent: queuedReservedWorkersPercent,
 	}

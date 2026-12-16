@@ -190,6 +190,7 @@ type Client struct {
 	httpClient *http.Client
 	opts       ClientOpts
 	idGen      *flake.Flake
+	turnover   *transferConnectionPools
 }
 
 type ClientOpts struct {
@@ -234,6 +235,9 @@ type ClientOpts struct {
 
 	// PeerTransfer marks requests with PeerTransferHeader.
 	PeerTransfer bool
+
+	// TransferConnectionTurnover is the target age for rotating WAL connection pools. Zero disables it.
+	TransferConnectionTurnover time.Duration
 }
 
 func (c ClientOpts) WithDefaults() ClientOpts {
@@ -266,8 +270,8 @@ func (c ClientOpts) WithDefaults() ClientOpts {
 	return c
 }
 
-func NewClient(opts ClientOpts) (*Client, error) {
-	httpClient := adxhttp.NewClient(
+func newTransferHTTPClient(opts ClientOpts) *http.Client {
+	return adxhttp.NewClient(
 		adxhttp.ClientOpts{
 			Timeout:               opts.Timeout,
 			IdleConnTimeout:       opts.IdleConnTimeout,
@@ -281,18 +285,28 @@ func NewClient(opts ClientOpts) (*Client, error) {
 			Close:                 opts.Close,
 			DisableKeepAlives:     opts.DisableKeepAlives,
 		})
+}
 
+func NewClient(opts ClientOpts) (*Client, error) {
+	if opts.TransferConnectionTurnover < 0 {
+		return nil, errors.New("transfer connection turnover must be non-negative")
+	}
 	idGen, err := flake.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create ID generator: %w", err)
 	}
 
-	return &Client{
-		httpClient: httpClient,
-		opts:       opts,
-
-		idGen: idGen,
-	}, nil
+	client := &Client{opts: opts, idGen: idGen}
+	if opts.TransferConnectionTurnover > 0 {
+		client.turnover = &transferConnectionPools{
+			interval:   opts.TransferConnectionTurnover,
+			newClient:  func() *http.Client { return newTransferHTTPClient(opts) },
+			byEndpoint: make(map[string]*transferConnectionPool),
+		}
+	} else {
+		client.httpClient = newTransferHTTPClient(opts)
+	}
+	return client, nil
 }
 
 // Close releases any idle keep-alive connections the client holds to peers.
@@ -301,7 +315,11 @@ func NewClient(opts ClientOpts) (*Client, error) {
 // contexts and sync.Pool buffers they own) instead of letting them sit around
 // until the transport's IdleConnTimeout fires.
 func (c *Client) Close() error {
-	c.httpClient.CloseIdleConnections()
+	if c.turnover != nil {
+		c.turnover.close()
+	} else {
+		c.httpClient.CloseIdleConnections()
+	}
 	return nil
 }
 
@@ -357,7 +375,14 @@ func (c *Client) Write(ctx context.Context, endpoint string, filename string, bo
 		req.Header.Set(PeerTransferHeader, "true")
 	}
 
-	resp, err := c.httpClient.Do(req)
+	client := c.httpClient
+	if c.turnover != nil {
+		pool := c.turnover.get(req.URL.Scheme+"://"+req.URL.Host, time.Now())
+		defer pool.closeIfRetired()
+		client = pool.client
+		req = observeTransferConnection(req)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("http post: %w requestId=%s", err, requestId)
 	}
